@@ -28,7 +28,7 @@ function App() {
   const [quizStarted, setQuizStarted] = useState(false)
   const [answerSubmitted, setAnswerSubmitted] = useState(false)
   const [quizFinished, setQuizFinished] = useState(false)
-  const [timeLeft, setTimeLeft] = useState(45)
+  const [timeLeft, setTimeLeft] = useState(30)
 
   // Multiplayer States
   const [mode, setMode] = useState('solo')
@@ -39,6 +39,7 @@ function App() {
 
   const [liveQuestion, setLiveQuestion] = useState(null)
   const [liveStatus, setLiveStatus] = useState('waiting')
+  const [liveTimeLeft, setLiveTimeLeft] = useState(0)
   const [liveAnswer, setLiveAnswer] = useState('')
   const [liveFeedback, setLiveFeedback] = useState(null)
 
@@ -74,6 +75,18 @@ function App() {
 
     return () => clearInterval(interval)
   }, [mode, roomCode])
+  useEffect(() => {
+  if (
+    (mode !== 'host' && mode !== 'player') ||
+    liveStatus !== 'live'
+  ) return
+
+  const interval = setInterval(() => {
+    setLiveTimeLeft((prev) => Math.max(0, prev - 1))
+  }, 1000)
+
+  return () => clearInterval(interval)
+}, [mode, liveStatus, liveQuestion?.id])
 
   // New Question आने पर पुराना Answer Reset
   useEffect(() => {
@@ -139,7 +152,7 @@ function App() {
   // Solo Quiz Start
   function startQuiz() {
     setCurrentQuestion(0)
-    setTimeLeft(45)
+    setTimeLeft(30)
     setSelectedAnswer('')
     setScore(0)
     setAnswerSubmitted(false)
@@ -165,7 +178,7 @@ function App() {
   function nextQuestion() {
     if (currentQuestion < questionsList.length - 1) {
       setCurrentQuestion(prev => prev + 1)
-      setTimeLeft(45)
+      setTimeLeft(30)
       setSelectedAnswer('')
       setAnswerSubmitted(false)
     } else {
@@ -257,6 +270,7 @@ function App() {
       const result = await getQuizState(roomCode)
 
       setLiveStatus(result.status)
+      setLiveTimeLeft(result.time_left ?? 0)
       setLiveQuestion(result.question || null)
 
       if (result.status === 'finished') {
@@ -432,6 +446,11 @@ function App() {
 
               <h2>Host Panel</h2>
               <h3>Room Code: {roomCode}</h3>
+              {liveStatus === 'live' && (
+  <h2 style={{ color: 'red', fontSize: '28px' }}>
+    ⏱️ Time Left: {liveTimeLeft} sec
+  </h2>
+)}
 
               <button
                 onClick={() => handleHostControl('start')}
@@ -487,6 +506,11 @@ function App() {
             <div className="question-card">
 
               <h2>Live Quiz</h2>
+              {liveStatus === 'live' && (
+  <h2 style={{ color: 'red', fontSize: '28px' }}>
+    ⏱️ Time Left: {liveTimeLeft} sec
+  </h2>
+)}
 
               {liveStatus === 'waiting' && (
                 <p>
