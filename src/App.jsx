@@ -1,8 +1,20 @@
 
 import { parseQuestions } from './questionParser'
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { extractPdfText } from './pdfReader'
 import './App.css'
+import {
+  createAnytimeQuiz,
+  joinAnytimeQuiz,
+  getAnytimeQuizState,
+  submitAnytimeAnswer,
+  getAnytimeLeaderboard
+} from './anytimeQuizService'
+import {
+  adminLogin,
+  checkAdmin,
+  adminLogout
+} from './authService'
 
 import {
   createQuiz,
@@ -14,6 +26,30 @@ import {
 } from './quizService'
 
 function App() {
+    // Admin Login States
+  const [adminEmail, setAdminEmail] = useState('')
+  const [adminPassword, setAdminPassword] = useState('')
+  const [isAdmin, setIsAdmin] = useState(false)
+  const [authChecked, setAuthChecked] = useState(false)
+  const [authLoading, setAuthLoading] = useState(false)
+  const [authError, setAuthError] = useState('')
+  // Anytime Quiz States
+const [anytimeCode, setAnytimeCode] = useState('')
+const [anytimeLink, setAnytimeLink] = useState('')
+const [anytimeName, setAnytimeName] = useState('')
+const [anytimeAttemptId, setAnytimeAttemptId] = useState('')
+const [anytimeToken, setAnytimeToken] = useState('')
+const [anytimeQuestion, setAnytimeQuestion] = useState(null)
+const [anytimeStatus, setAnytimeStatus] = useState('waiting')
+const [anytimeTimeLeft, setAnytimeTimeLeft] = useState(30)
+const [anytimeSelected, setAnytimeSelected] = useState('')
+const [anytimeScore, setAnytimeScore] = useState(0)
+const [anytimeTotal, setAnytimeTotal] = useState(0)
+const [anytimeTitle, setAnytimeTitle] = useState('')
+const [anytimeLeaderboard, setAnytimeLeaderboard] = useState([])
+const [anytimeError, setAnytimeError] = useState('')
+const [anytimeLoading, setAnytimeLoading] = useState(false) 
+const anytimeSubmitLock = useRef(false)
   // PDF और Solo Quiz States
   const [file, setFile] = useState(null)
   const [pdfText, setPdfText] = useState('')
@@ -47,6 +83,34 @@ function App() {
   const [roomLink, setRoomLink] = useState('')
   const [multiplayerError, setMultiplayerError] = useState('')
 
+  // Check Existing Admin Login
+  useEffect(() => {
+    let mounted = true
+
+    async function verifyAdmin() {
+      try {
+        const result = await checkAdmin()
+
+        if (mounted) {
+          setIsAdmin(result)
+        }
+      } catch (err) {
+        if (mounted) {
+          setAuthError(err.message || 'Login check failed')
+        }
+      } finally {
+        if (mounted) {
+          setAuthChecked(true)
+        }
+      }
+    }
+
+    verifyAdmin()
+
+    return () => {
+      mounted = false
+    }
+  }, [])
   // Solo Quiz Timer
   useEffect(() => {
     if (!quizStarted || answerSubmitted || quizFinished) return
@@ -93,6 +157,71 @@ function App() {
     setLiveAnswer('')
     setLiveFeedback(null)
   }, [liveQuestion?.id])
+  // Anytime Quiz Automatic Timeout
+useEffect(() => {
+  if (
+    mode !== 'anytime-player' ||
+    anytimeStatus !== 'in_progress' ||
+    !anytimeQuestion ||
+    anytimeLoading ||
+    anytimeSubmitLock.current
+  ) return
+
+  if (anytimeTimeLeft <= 0) {
+    handleAnytimeAnswer(null)
+  }
+
+}, [
+  mode,
+  anytimeStatus,
+  anytimeQuestion,
+  anytimeTimeLeft,
+  anytimeLoading
+])
+  // Anytime Quiz Auto Refresh
+useEffect(() => {
+  if (
+    mode !== 'anytime-player' ||
+    !anytimeAttemptId ||
+    !anytimeToken
+  ) return
+
+  let busy = false
+
+  async function refresh() {
+    if (busy) return
+
+    busy = true
+
+    try {
+      await refreshAnytimeQuiz()
+    } finally {
+      busy = false
+    }
+  }
+
+  refresh()
+
+  const interval = setInterval(refresh, 1000)
+
+  return () => clearInterval(interval)
+
+}, [
+  mode,
+  anytimeAttemptId,
+  anytimeToken,
+  anytimeCode
+])
+  // Anytime Quiz Link Detection
+useEffect(() => {
+  const params = new URLSearchParams(window.location.search)
+  const code = params.get('quiz')
+
+  if (code) {
+    setAnytimeCode(code.toUpperCase())
+    setMode('anytime-join')
+  }
+}, [])
 
   // WhatsApp Link से Room Code लेना
   useEffect(() => {
@@ -104,6 +233,46 @@ function App() {
       setMode('join')
     }
   }, [])
+    // Admin Login Handler
+  async function handleAdminLogin(e) {
+    e.preventDefault()
+
+    try {
+      setAuthLoading(true)
+      setAuthError('')
+
+      await adminLogin(adminEmail, adminPassword)
+
+      const result = await checkAdmin()
+
+      if (!result) {
+        setAuthError('इस अकाउंट को Admin की अनुमति नहीं है।')
+        await adminLogout()
+        setIsAdmin(false)
+        return
+      }
+
+      setIsAdmin(true)
+      setAdminPassword('')
+    } catch (err) {
+      setAuthError(err.message || 'Admin Login failed')
+    } finally {
+      setAuthLoading(false)
+    }
+  }
+
+  // Admin Logout Handler
+  async function handleAdminLogout() {
+    try {
+      await adminLogout()
+      setIsAdmin(false)
+      setAdminEmail('')
+      setAdminPassword('')
+      setAuthError('')
+    } catch (err) {
+      setAuthError(err.message || 'Logout failed')
+    }
+  }
 
   // PDF Upload
   async function handleUpload(selectedFile) {
@@ -186,6 +355,163 @@ function App() {
       setQuizFinished(true)
     }
   }
+  // Anytime Quiz Answer Submission
+async function handleAnytimeAnswer(option) {
+  if (
+    !anytimeQuestion ||
+    anytimeLoading ||
+    anytimeSubmitLock.current ||
+    anytimeStatus !== 'in_progress'
+  ) return
+
+  anytimeSubmitLock.current = true
+
+  try {
+    setAnytimeLoading(true)
+    setAnytimeError('')
+
+    const result = await submitAnytimeAnswer(
+      anytimeAttemptId,
+      anytimeToken,
+      anytimeQuestion.id,
+      option
+    )
+
+    setAnytimeScore(result.score)
+    setAnytimeStatus(result.status)
+    setAnytimeSelected('')
+
+    await refreshAnytimeQuiz()
+
+  } catch (err) {
+    setAnytimeError(
+      err.message || 'Answer submit नहीं हो पाया।'
+    )
+  } finally {
+    anytimeSubmitLock.current = false
+    setAnytimeLoading(false)
+  }
+}
+  // Anytime Quiz State
+async function refreshAnytimeQuiz() {
+  if (!anytimeAttemptId || !anytimeToken) return
+
+  try {
+    const result = await getAnytimeQuizState(
+      anytimeAttemptId,
+      anytimeToken
+    )
+
+    setAnytimeStatus(result.status)
+    setAnytimeScore(result.score)
+    setAnytimeTotal(result.question_count)
+
+    if (result.status === 'completed') {
+      setAnytimeQuestion(null)
+      setAnytimeTimeLeft(0)
+
+      const rankings = await getAnytimeLeaderboard(
+        anytimeCode
+      )
+
+      setAnytimeLeaderboard(rankings || [])
+      return
+    }
+
+    setAnytimeTitle(result.quiz_title)
+    setAnytimeQuestion(result.question)
+    setAnytimeTimeLeft(result.time_left)
+
+  } catch (err) {
+    setAnytimeError(
+      err.message || 'Question load नहीं हो पाया।'
+    )
+  }
+}
+  // Anytime Quiz Join
+async function handleJoinAnytimeQuiz() {
+  try {
+    setAnytimeError('')
+
+    if (!anytimeName.trim()) {
+      throw new Error('कृपया अपना नाम दर्ज करें।')
+    }
+
+    setAnytimeLoading(true)
+
+    const result = await joinAnytimeQuiz(
+      anytimeCode,
+      anytimeName.trim()
+    )
+
+    setAnytimeAttemptId(result.attempt_id)
+    setAnytimeToken(result.attempt_token)
+    setAnytimeTitle(result.quiz_title)
+    setAnytimeTotal(result.question_count)
+    setAnytimeScore(result.score)
+    setAnytimeStatus(result.status)
+
+    setMode('anytime-player')
+
+  } catch (err) {
+    setAnytimeError(
+      err.message || 'Quiz Join नहीं हो पाया।'
+    )
+  } finally {
+    setAnytimeLoading(false)
+  }
+}
+  // Anytime Quiz Create
+async function handleCreateAnytimeQuiz() {
+  try {
+    setAnytimeError('')
+
+    if (!isAdmin) {
+      throw new Error('Only Admin can create quizzes')
+    }
+
+    if (questionsList.length === 0) {
+      throw new Error('पहले PDF upload करें।')
+    }
+
+    const missingAnswers = questionsList.some(
+      q => !['A', 'B', 'C', 'D'].includes(
+        q.answer?.toUpperCase()
+      )
+    )
+
+    if (missingAnswers) {
+      throw new Error('कुछ प्रश्नों के सही उत्तर नहीं मिले।')
+    }
+
+    setAnytimeLoading(true)
+
+    const formattedQuestions = questionsList.map(q => ({
+      question_text: q.question,
+      options: q.options,
+      correct_option: q.answer.toUpperCase(),
+      explanation: q.explanation || ''
+    }))
+
+    const result = await createAnytimeQuiz(
+      file?.name || 'Anytime Quiz',
+      formattedQuestions
+    )
+
+    setAnytimeCode(result.quiz_code)
+
+    setAnytimeLink(
+      `${window.location.origin}/?quiz=${result.quiz_code}`
+    )
+
+  } catch (err) {
+    setAnytimeError(
+      err.message || 'Anytime Quiz बनाने में समस्या आई।'
+    )
+  } finally {
+    setAnytimeLoading(false)
+  }
+}
 
   // Multiplayer Quiz Create
   async function handleCreateLiveQuiz() {
@@ -339,8 +665,178 @@ function App() {
       </header>
 
       <main className="container">
+        {mode === 'anytime-join' || mode === 'anytime-player' ? null : !authChecked ? (
+  <section className="upload-card">
+    <h2>Checking Login...</h2>
+  </section>
+) : !isAdmin ? (
+  <section className="upload-card">
+    <h2>🔐 Admin Login</h2>
+    <p>Quiz management के लिए Admin Login करें।</p>
+
+    <form onSubmit={handleAdminLogin}>
+      <input
+        type="email"
+        placeholder="Admin Email"
+        value={adminEmail}
+        onChange={(e) => setAdminEmail(e.target.value)}
+        required
+      />
+
+      <input
+        type="password"
+        placeholder="Admin Password"
+        value={adminPassword}
+        onChange={(e) => setAdminPassword(e.target.value)}
+        required
+      />
+
+      <button type="submit" disabled={authLoading}>
+        {authLoading ? 'Logging in...' : 'Admin Login'}
+      </button>
+    </form>
+
+    {authError && <p className="error">{authError}</p>}
+  </section>
+) : (
+  <section className="upload-card">
+    <h2>🛡️ Admin Panel</h2>
+    <p>Admin Login Successful</p>
+    <button onClick={handleAdminLogout}>
+      Logout
+    </button>
+  </section>
+)}
+{/* Anytime Quiz Join Panel */}
+{mode === 'anytime-join' && (
+  <section className="upload-card">
+
+    <h2>📝 Anytime Quiz</h2>
+
+    <p>अपना नाम दर्ज करके Quiz शुरू करें।</p>
+
+    <input
+      type="text"
+      placeholder="Enter Your Name"
+      value={anytimeName}
+      onChange={e => setAnytimeName(e.target.value)}
+      maxLength={100}
+    />
+
+    <button
+      onClick={handleJoinAnytimeQuiz}
+      disabled={anytimeLoading || !anytimeName.trim()}
+    >
+      {anytimeLoading ? 'Joining...' : 'Start Quiz'}
+    </button>
+
+    {anytimeError && (
+      <p className="error">{anytimeError}</p>
+    )}
+
+    <p>⏱️ प्रत्येक प्रश्न के लिए 30 सेकंड</p>
+
+  </section>
+)}
+{/* Anytime Quiz Player Panel */}
+{mode === 'anytime-player' &&
+  anytimeStatus === 'in_progress' && (
+    <section className="upload-card">
+
+      <h2>{anytimeTitle}</h2>
+
+      <h3>⏱️ Time Left: {anytimeTimeLeft}s</h3>
+
+      <p>Score: {anytimeScore}</p>
+
+      {anytimeQuestion ? (
+        <div className="question-card">
+
+          <p>
+            Question {anytimeQuestion.question_number}
+            {' / '}{anytimeTotal}
+          </p>
+
+          <h3>{anytimeQuestion.question_text}</h3>
+
+          {Object.entries(anytimeQuestion.options).map(
+            ([key, value]) => (
+              <button
+                key={key}
+                disabled={
+                  anytimeLoading || anytimeTimeLeft <= 0
+                }
+                onClick={() => handleAnytimeAnswer(key)}
+              >
+                {key}. {value}
+              </button>
+            )
+          )}
+
+        </div>
+      ) : (
+        <p>Loading Question...</p>
+      )}
+
+      {anytimeError && (
+        <p className="error">{anytimeError}</p>
+      )}
+
+    </section>
+)}
+{/* Anytime Quiz Result Panel */}
+{mode === 'anytime-player' &&
+  anytimeStatus === 'completed' && (
+    <section className="upload-card">
+
+      <h2>🎉 Quiz Completed!</h2>
+
+      <h3>
+        Your Score: {anytimeScore} / {anytimeTotal}
+      </h3>
+
+      <p>
+        Percentage: {
+          anytimeTotal > 0
+            ? Math.round((anytimeScore / anytimeTotal) * 100)
+            : 0
+        }%
+      </p>
+
+      <h2>🏆 Leaderboard</h2>
+
+      {anytimeLeaderboard.length === 0 ? (
+        <p>Loading Leaderboard...</p>
+      ) : (
+        anytimeLeaderboard.map((player) => (
+          <div
+            className="question-card"
+            key={player.rank}
+          >
+            <h3>
+              #{player.rank} - {player.name}
+            </h3>
+
+            <p>
+              Score: {player.score} / {anytimeTotal}
+            </p>
+
+            <p>
+              Time: {player.time_taken_seconds} seconds
+            </p>
+          </div>
+        ))
+      )}
+
+      {anytimeError && (
+        <p className="error">{anytimeError}</p>
+      )}
+
+    </section>
+)}
 
         {/* PDF Upload */}
+        {mode !== 'anytime-join' && mode !== 'anytime-player' && (
         <section className="upload-card">
           <div className="icon">📄</div>
 
@@ -372,19 +868,69 @@ function App() {
 
           {error && <p className="error">{error}</p>}
         </section>
+        )}
 
         {/* Multiplayer Quiz */}
+        {mode !== 'anytime-join' && mode !== 'anytime-player' && (
         <section className="upload-card">
 
           <h2>🌐 Multiplayer Quiz</h2>
 
           {mode === 'solo' && (
             <>
-              {questionsList.length > 0 && (
+              {isAdmin && questionsList.length > 0 && (
                 <button onClick={handleCreateLiveQuiz}>
                   Create Live Quiz & Get Link
                 </button>
               )}
+              {isAdmin && questionsList.length > 0 && (
+  <button
+    onClick={handleCreateAnytimeQuiz}
+    disabled={anytimeLoading}
+  >
+    {anytimeLoading
+      ? 'Creating Quiz...'
+      : 'Create Anytime Quiz & Get Link'}
+  </button>
+)}
+
+{anytimeError && (
+  <p className="error">{anytimeError}</p>
+)}
+{anytimeLink && (
+  <div className="question-card">
+    <h3>✅ Anytime Quiz Created</h3>
+
+    <p>Quiz Code: {anytimeCode}</p>
+
+    <input
+      type="text"
+      value={anytimeLink}
+      readOnly
+    />
+
+    <button
+      onClick={async () => {
+        try {
+          await navigator.clipboard.writeText(anytimeLink)
+          alert('Quiz Link Copied!')
+        } catch {
+          alert('Link को manually copy करें।')
+        }
+      }}
+    >
+      Copy Anytime Quiz Link
+    </button>
+
+    <a
+      href={anytimeLink}
+      target="_blank"
+      rel="noopener noreferrer"
+    >
+      Open Quiz
+    </a>
+  </div>
+)}
 
               <input
                 type="text"
@@ -573,16 +1119,17 @@ function App() {
           )}
 
         </section>
+        )}
 
         {/* Solo Quiz */}
-        {questionsList.length > 0 && (
-          <section className="features">
-
-            {!quizStarted && !quizFinished && (
-              <button onClick={startQuiz}>
-                Start Quiz
-              </button>
-            )}
+        {/* Solo Quiz */}
+{questionsList.length > 0 && mode === 'solo' && (
+  <section className="upload-card">
+    {!quizStarted && !quizFinished && (
+      <button onClick={startQuiz}>
+        Start Solo Quiz
+      </button>
+    )}
 
             {quizStarted && questionsList[currentQuestion] && (
               <div className="question-card">
