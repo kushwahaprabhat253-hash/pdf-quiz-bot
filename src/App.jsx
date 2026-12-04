@@ -836,7 +836,7 @@ async function handleCreateAnytimeQuiz() {
 )}
 
         {/* PDF Upload */}
-        {mode !== 'anytime-join' && mode !== 'anytime-player' && (
+        {isAdmin && mode !== 'anytime-join' && mode !== 'anytime-player' && (
         <section className="upload-card">
           <div className="icon">📄</div>
 
