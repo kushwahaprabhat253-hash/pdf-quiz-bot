@@ -29,8 +29,8 @@ export function parseQuestions(text) {
     const optionD = page.match(/D\)\s*([\s\S]*?)Correct Answer/i)
 
     const answer = page.match(
-      /Correct Answer[\s\S]*?:\s*([A-D])\)/i
-    )
+  /Correct Answer[\s\S]*?:\s*([A-D])\b\)?/i
+)
 
     if (optionA && optionB && optionC && optionD) {
       questions.push({
